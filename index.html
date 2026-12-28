@@ -16,14 +16,14 @@
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <h1 id="trackName">Načítám</h1>
-      <div class="sub" id="trackSub">…</div>
-    </div>
+    <h1><button id="centreToggle" aria-expanded="false" aria-controls="centrePanel">
+      <span id="trackName">Načítám</span>
+      <span class="part" id="trackPart"></span>
+      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
+    </button></h1>
     <div class="row hdr-actions">
       <a class="ghost hide" id="toPitwall" target="_blank" rel="noopener">pitwall ↗</a>
-      <button class="ghost" id="groupToggle">★ oblíbení</button>
-      <button class="ghost" id="keyToggle">klíč</button>
+      <button class="ghost" id="groupToggle" aria-label="Oblíbení">★<span class="word"> oblíbení</span></button>
     </div>
   </header>
 
@@ -41,13 +41,13 @@
     <div class="note hide" id="favNote"></div>
   </div>
 
-  <div class="pad keypanel hide" id="keyPanel">
-    <label><span>Odkaz na modul</span>
+  <div class="pad keypanel hide" id="centrePanel">
+    <div id="centreList"></div>
+    <label><span>Jiné centrum se SMS-Timing: odkaz na modul</span>
       <input id="keyInput" class="mono" placeholder="https://…?key=…"></label>
     <div class="note bad hide" id="keyErr"></div>
     <div class="row">
       <button class="go quiet" id="keyApply">Použít</button>
-      <button class="go quiet hide" id="keyReset">Zpět na Pragu</button>
     </div>
   </div>
 
@@ -62,7 +62,10 @@
     <button data-tab="live" role="tab" aria-selected="false">Živě</button>
   </nav>
 
-  <div class="scroll hide" id="groups"></div>
+  <div class="hide" id="groupsRow" role="group" aria-labelledby="groupsLabel">
+    <div class="picklabel" id="groupsLabel">Kategorie</div>
+    <div class="scroll" id="groups"></div>
+  </div>
 
   <!-- best times -->
   <section id="panel-best" class="hide">
@@ -74,7 +77,10 @@
       </div>
     </div>
     <div id="bFilters">
-      <div class="scroll" id="presets"></div>
+      <div role="group" aria-labelledby="presetsLabel">
+        <div class="picklabel" id="presetsLabel">Období</div>
+        <div class="scroll" id="presets"></div>
+      </div>
       <div class="pad">
         <div class="row" id="bRange">
           <label><span>Od</span><input type="date" id="bFrom"></label>
@@ -114,7 +120,10 @@
         <label><span>Od</span><input type="date" id="dFrom"></label>
         <label><span>Do včetně</span><input type="date" id="dTo"></label>
       </div>
-      <div class="row" id="dSize"></div>
+      <div role="group" aria-labelledby="dSizeLabel">
+        <div class="picklabel" id="dSizeLabel">Výsledky</div>
+        <div class="row" id="dSize"></div>
+      </div>
       <button class="go" id="dGo">Projet</button>
       <div class="note bad hide" id="dErr"></div>
     </div>

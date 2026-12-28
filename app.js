@@ -4,14 +4,22 @@
  * handshake, which returns a short-lived token that rotates every call.
  * -------------------------------------------------------------------- */
 
-const DEFAULT_KEY = "cHJhZ2FhcmVuYTowN2EzMzc2My0yYjdiLTRhYzktOTgzZS1jZDljMWQzOGRmODU=";
+/* The centres offered by name; the first is the default. The keys are the ones
+ * they publish in the module links on their own sites. */
+const CENTRES = [
+  { id: "kerpen", name: "Michael Schumacher Kartcenter",
+    key: "bXNrYXJ0OmFmOGY5YmFhLTExMDktNGE0Zi05NDI0LTM1NDhiYjE1NTc2MA==" },
+  { id: "rastede", name: "Kart-O-Drom Rastede",
+    key: "a2FydC1vLWRyb206OWUwY2QwNDUtMTllZi00N2FkLTliN2EtNmUxYmQyOGFjNzg3" },
+  { id: "praga", name: "Praga Arena", pitwall: "smstiming-pragaarena",
+    key: "cHJhZ2FhcmVuYTowN2EzMzc2My0yYjdiLTRhYzktOTgzZS1jZDljMWQzOGRmODU=" },
+];
+const customCentre = (key) => ({ id: "", key });
+
 const HANDSHAKE = "https://backend.sms-timing.com/api/connectioninfo?type=modules";
 
-// Shown in the header. The API only knows the resource as "Karting", which
-// reads oddly as a page title, so name the venue here.
-const VENUE = "Praga Arena";
-
 const KEY_STORE = "praga.key";
+const CENTRE_STORE = "praga.centre";
 const FAVS = "praga.favs";
 
 const $ = (id) => document.getElementById(id);
@@ -34,7 +42,7 @@ const esc = (t) => String(t ?? "")
  * board. Nothing but favKey and the grouping below may use it. */
 const squash = (n) => String(n ?? "").replace(/\s+/g, " ").trim();
 
-const state = { rscId: "", resources: null, live: null, key: "" };
+const state = { centre: CENTRES[0], tracks: [], rscId: "", live: null, key: "" };
 
 /* A heat is the default: "which sessions did I drive" is the question people
  * arrive with, and the coarse-to-fine scan made it cheap enough to ask without
@@ -103,7 +111,13 @@ const startOfYear = () => nowWall().getUTCFullYear() + "-01-01";
 // Monday of the current week (getUTCDay is Sunday-based, so rotate it).
 const mondayThisWeek = () => { const d = nowWall(); return iso(addDays(d, -((d.getUTCDay() + 6) % 7))); };
 
-const czDate = (s) => { const d = wall(s); return d ? `${d.getUTCDate()}.${d.getUTCMonth() + 1}. ${hhmm(d)}` : ""; };
+// The year only when it is not this one: an all-time list spans several.
+function czDate(s) {
+  const d = wall(s);
+  if (!d) return "";
+  const year = d.getUTCFullYear();
+  return `${d.getUTCDate()}.${d.getUTCMonth() + 1}.${year === nowWall().getUTCFullYear() ? "" : year} ${hhmm(d)}`;
+}
 const czDay = (s) => { const d = wall(s); return d ? `${d.getUTCDate()}. ${d.getUTCMonth() + 1}. ${d.getUTCFullYear()}` : ""; };
 
 // "16.341" -> 16.341 ; "1:00.796" -> 60.796
@@ -115,8 +129,8 @@ function toSeconds(s) {
 
 /* -------------------------------- api -------------------------------- */
 
-async function connect() {
-  const r = await fetch(HANDSHAKE, { headers: { Authorization: "Basic " + state.key } });
+async function connect(key = state.key) {
+  const r = await fetch(HANDSHAKE, { headers: { Authorization: "Basic " + key } });
   if (!r.ok) throw new Error("Nepřipojil jsem se (HTTP " + r.status + "). Zkontroluj odkaz.");
   return r.json();
 }
@@ -154,11 +168,18 @@ const TOKEN_TTL = 4 * 60 * 1000;
 async function token(force) {
   if (force || Date.now() - liveAt > TOKEN_TTL) liveConn = null;
   if (liveConn) return liveConn;
-  renewing ??= connect()
-    .then((c) => { liveConn = c; liveAt = Date.now(); renewing = null; return c; })
-    .catch((e) => { renewing = null; throw e; });
+  if (!renewing) {
+    // A handshake still out when the centre is switched belongs to the old one,
+    // and must not become the new one's token.
+    const mine = renewing = connect().then(
+      (c) => { if (renewing === mine) { liveConn = c; liveAt = Date.now(); renewing = null; } return c; },
+      (e) => { if (renewing === mine) renewing = null; throw e; },
+    );
+  }
   return renewing;
 }
+
+function dropToken() { liveConn = null; renewing = null; }
 
 /* Windows are independent of each other, so they can be in flight together. A
  * handful at a time turns a day's scan from minutes into seconds; more than a
@@ -337,7 +358,7 @@ $("favShare").onclick = () => {
   const names = [...favs().values()];
   if (!names.length) return;
   const u = new URL(location.href);
-  u.search = new URLSearchParams({ favs: names.join(",") }).toString();
+  u.search = new URLSearchParams({ ...centreParam(), favs: names.join(",") }).toString();
   shareThis("Oblíbení na Praga Timing", u.toString());
 };
 
@@ -370,7 +391,7 @@ function importFavs() {
 $("groupToggle").onclick = () => {
   const on = $("groupPanel").classList.contains("hide");
   show($("groupPanel"), on);
-  if (on) { show($("keyPanel"), false); favNote(""); }
+  if (on) { show($("centrePanel"), false); paintCentre(); favNote(""); }
 };
 
 // Every list that draws a star has to hear about a change made somewhere else.
@@ -435,19 +456,54 @@ function wireList(el, repaint) {
  * and a view can be sent to somebody. Query string and not a path, because
  * GitHub Pages serves index.html for the directory and would 404 on a made-up
  * path segment. */
+const AUTO = -2;   // no range picked yet: see firstWithRows
+
 const DEFAULTS = () => ({
-  tab: "best", scg: "", heat: "", who: "",
-  from: today(), to: today(), clock: 0, ft: "00:00", tt: "23:59", max: 100, fav: 0, preset: 0,
+  tab: "best", rsc: "", scg: "", heat: "", who: "",
+  from: today(), to: today(), clock: 0, ft: "00:00", tt: "23:59", max: 100, fav: 0, preset: AUTO,
   q: "", df: mondayThisWeek(), dt: today(), sz: SIZE_DEFAULT,
 });
 
 const PARAM = {
-  tab: "tab", scg: "scg", heat: "heat", who: "who", from: "from", to: "to",
+  tab: "tab", rsc: "rsc", scg: "scg", heat: "heat", who: "who", from: "from", to: "to",
   clock: "t", ft: "ft", tt: "tt", max: "max", fav: "fav", preset: "p",
   q: "q", df: "df", dt: "dt", sz: "sz",
 };
 
 const view = DEFAULTS();
+
+const centreForKey = (key) => CENTRES.find((c) => c.key === key) ?? customCentre(key);
+const centreParam = () => (state.centre.id ? { centre: state.centre.id } : { key: state.centre.key });
+const sameCentre = (a, b) => a.id === b.id && a.key === b.key;
+
+// Links from before there was a choice name no centre, and were all for this one.
+const OLD_LINKS = "praga";
+
+function centreFromUrl() {
+  const p = new URLSearchParams(location.search);
+  // An unescaped + in a pasted link arrives as a space.
+  if (p.get("key")) return centreForKey(p.get("key").replace(/ /g, "+"));
+  const old = p.has("favs") || Object.values(PARAM).some((name) => p.has(name));
+  const id = p.get("centre") ?? (old ? OLD_LINKS : null);
+  return CENTRES.find((c) => c.id === id) ?? storedCentre();
+}
+
+function storedCentre() {
+  try {
+    const named = CENTRES.find((c) => c.id === localStorage.getItem(CENTRE_STORE));
+    if (named) return named;
+    const key = localStorage.getItem(KEY_STORE);
+    if (key) return centreForKey(key);
+  } catch { /* private mode */ }
+  return CENTRES[0];
+}
+
+function storeCentre(c) {
+  try {
+    localStorage.removeItem(c.id ? KEY_STORE : CENTRE_STORE);
+    localStorage.setItem(c.id ? CENTRE_STORE : KEY_STORE, c.id || c.key);
+  } catch { /* private mode */ }
+}
 
 function readUrl() {
   const p = new URLSearchParams(location.search), d = DEFAULTS();
@@ -458,19 +514,20 @@ function readUrl() {
   }
   if (!["best", "driver", "live"].includes(view.tab)) view.tab = "best";
   if (!SIZES.some(([v]) => v === view.sz)) view.sz = SIZE_DEFAULT;
+  if (view.preset === AUTO && (p.has("from") || p.has("to"))) view.preset = -1;
+  rangeFound = false;
   view.max = Math.min(500, Math.max(1, view.max || 100));
 }
 
 function urlSearch() {
-  const p = new URLSearchParams(), d = DEFAULTS();
+  // The centre always, even the default: a link without one is read as an old one.
+  const p = new URLSearchParams(centreParam()), d = DEFAULTS();
   for (const [k, name] of Object.entries(PARAM)) {
     // Defaults stay out, so the common case is a bare URL rather than a wall
     // of parameters that all say "unchanged".
     if (String(view[k]) !== String(d[k]) && view[k] !== "" && view[k] != null) p.set(name, view[k]);
   }
-  if (state.key && state.key !== DEFAULT_KEY) p.set("key", state.key);
-  const s = p.toString();
-  return s ? "?" + s : location.pathname;
+  return "?" + p;
 }
 
 // file:// has an opaque origin and refuses pushState; the app still works, it
@@ -488,7 +545,117 @@ function commit(push) {
 }
 
 let pushedHeat = false;
-addEventListener("popstate", () => { pushedHeat = false; readUrl(); applyView(); });
+addEventListener("popstate", () => {
+  pushedHeat = false;
+  const c = centreFromUrl();
+  if (!sameCentre(c, state.centre)) return openCentre(c);
+  readUrl();
+  useTrack();
+  applyView();
+});
+
+/* ------------------------- centres and tracks ------------------------ */
+
+// Nothing of the old track may stay on screen or arrive late: its rows, its
+// scan and its feed all end here.
+function clearResults() {
+  bestRows = []; bestLoaded = null; $("bList").innerHTML = "";
+  heatRows = []; heatLoaded = null; $("hList").innerHTML = "";
+  scanRun++; idleScanButton();
+  dFound = [];
+  for (const id of ["dList", "dTrend", "dLegend"]) $(id).innerHTML = "";
+  for (const id of ["bErr", "hErr", "dErr"]) show($(id), false);
+  liveReset();
+}
+
+function openCentre(c) {
+  state.centre = c;
+  state.tracks = []; state.rscId = "";
+  dropToken();
+  clearResults();
+  show($("keyErr"), false);
+  show($("centrePanel"), false);
+  readUrl();
+  applyView();
+  boot();
+}
+
+/* Picked by hand. At another centre only the tab and the name searched for
+ * carry over: a category, a heat or a range means nothing there. Between two
+ * tracks of one centre a range you picked stays, so they can be compared. */
+function pick(c, rsc) {
+  show($("centrePanel"), false);
+  if (sameCentre(c, state.centre) && state.rscId) {
+    if ((rsc || state.tracks[0].id) === state.rscId) return paintCentre();
+    Object.assign(view, { rsc, scg: "", heat: "", who: "" });
+    findRangeAgain();
+    pushedHeat = false;
+    useTrack();
+    return commit(true);
+  }
+  storeCentre(c);
+  state.centre = c;
+  Object.assign(view, DEFAULTS(), { tab: view.tab, q: view.q, rsc });
+  pushedHeat = false;
+  writeUrl(true);
+  openCentre(c);
+}
+
+/* A centre may call two tracks the same. They then go by the first category
+ * they keep times in, which is what tells them apart. */
+function tracksOf(resources) {
+  return resources.map((r) => {
+    const groups = r.scoregroups || [];
+    const twin = resources.some((x) => x !== r && x.name === r.name);
+    const name = twin && groups.length ? groups[0].name : r.name;
+    return { id: String(r.resourceId), name, groups };
+  });
+}
+
+const fetchTracks = async (conn) =>
+  tracksOf(await api(conn, "besttimes/resources", { locale: "cs", rscId: "" }));
+
+/* The tracks of the centres not open, so any of them is one tap away. Asked
+ * for once; a centre that does not answer is listed by its name alone. */
+const knownTracks = new Map();
+
+async function learnTracks() {
+  await Promise.all(CENTRES.filter((c) => !knownTracks.has(c.key)).map(async (c) => {
+    try { knownTracks.set(c.key, await fetchTracks(await connect(c.key))); } catch { /* listed by name */ }
+  }));
+  paintCentre();
+}
+
+// Makes the track in use the one the view asks for.
+function useTrack() {
+  const t = state.tracks.find((x) => x.id === view.rsc) ?? state.tracks[0];
+  if (!t || t.id === state.rscId) return;
+  clearResults();
+  state.rscId = t.id;
+  renderGroups(t.groups);
+}
+
+function paintCentre() {
+  const { centre, tracks, rscId } = state;
+  $("trackName").textContent = centre.name ?? "Načítám";
+  $("trackPart").textContent = tracks.length > 1 ? tracks.find((t) => t.id === rscId)?.name ?? "" : "";
+  $("centreToggle").setAttribute("aria-expanded", String(!$("centrePanel").classList.contains("hide")));
+
+  const row = (c, rsc, name, on, cls = "") => `<button class="centrerow ${cls}" data-key="${esc(c.key)}"
+    data-rsc="${esc(rsc)}" aria-pressed="${on}">${esc(name)}</button>`;
+  const all = centre.id ? CENTRES : [...CENTRES, centre];
+  $("centreList").innerHTML = all.map((c) => {
+    const here = c === centre, ts = knownTracks.get(c.key) ?? [];
+    if (ts.length < 2) return row(c, "", c.name ?? "Vlastní odkaz", here);
+    return `<div class="centrename">${esc(c.name)}</div>`
+      + ts.map((t, i) => row(c, i ? t.id : "", t.name, here && t.id === rscId, "sub-track")).join("");
+  }).join("");
+}
+
+$("centreList").onclick = (e) => {
+  const b = e.target.closest("[data-key]");
+  if (b) pick(b.dataset.key === state.centre.key ? state.centre : centreForKey(b.dataset.key), b.dataset.rsc);
+};
 
 /* ------------------------------- apply -------------------------------- */
 
@@ -496,42 +663,50 @@ const setVal = (id, v) => { if ($(id).value !== String(v)) $(id).value = String(
 
 /* Pitwall keeps these same heats, lap by lap and kart by kart, behind a login.
  * One quiet link out to what is on screen here: the heat that is open, the
- * driver looked up, or the karts. Only for Praga — another centre's key has
- * nothing there — and in a new tab, so the timing here keeps running. */
-const PITWALL = "https://pitwall.cihakvoj.tech/#/center/smstiming-pragaarena";
+ * driver looked up, or the karts. Only for a centre it knows, and in a new
+ * tab, so the timing here keeps running. */
+const PITWALL = "https://pitwall.cihakvoj.tech/#/center/";
 const anonymous = (n) => /^jezdec\s*\d+$/i.test(squash(n));
 
 function pitwallHref() {
+  const centre = PITWALL + state.centre.pitwall;
   if (view.heat) {
     const who = squash(view.who);
-    return `${PITWALL}/heats/at/${encodeURIComponent(view.heat)}${who ? "/" + encodeURIComponent(who) : ""}`;
+    return `${centre}/heats/at/${encodeURIComponent(view.heat)}${who ? "/" + encodeURIComponent(who) : ""}`;
   }
   const names = String(view.q ?? "").split(",").map(squash).filter(Boolean);
   if (view.tab === "driver" && names.length === 1 && !anonymous(names[0])) {
-    return `${PITWALL}/drivers/${encodeURIComponent(names[0])}`;
+    return `${centre}/drivers/${encodeURIComponent(names[0])}`;
   }
-  return `${PITWALL}/karts`;
+  return `${centre}/karts`;
+}
+
+// The row of ranges is wider than a phone, and the one in use may be past its edge.
+let revealed = null;
+function revealPreset() {
+  const row = $("presets"), chip = row.querySelector('[data-on="1"]');
+  if (chip === revealed || !row.clientWidth) return;
+  revealed = chip;
+  if (chip) row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
 }
 
 function applyView() {
   const onHeat = !!view.heat;
 
-  // Absent from a page cached before the link existed; that page must still run.
-  const toPitwall = $("toPitwall");
-  if (toPitwall) {
-    toPitwall.href = pitwallHref();
-    show(toPitwall, !state.key || state.key === DEFAULT_KEY);
-  }
+  paintCentre();
+  $("toPitwall").href = pitwallHref();
+  show($("toPitwall"), !!state.centre.pitwall);
 
   [...$("tabs").children].forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === view.tab)));
   show($("tabs"), !onHeat && !!state.rscId);
-  show($("groups"), !onHeat && !!state.rscId && view.tab !== "live" && $("groups").children.length > 0);
+  show($("groupsRow"), !onHeat && !!state.rscId && view.tab !== "live" && $("groups").children.length > 0);
   ["best", "driver", "live"].forEach((k) => show($("panel-" + k), !onHeat && k === view.tab && !!state.rscId));
   show($("panel-heat"), onHeat);
   if (onHeat || view.tab !== "best") show($("bSticky"), false);
 
   [...$("groups").children].forEach((c) => (c.dataset.on = c.dataset.scg === view.scg ? "1" : "0"));
   [...$("presets").children].forEach((c) => (c.dataset.on = +c.dataset.p === view.preset ? "1" : "0"));
+  revealPreset();
 
   setVal("bFrom", view.from); setVal("bTo", view.to);
   setVal("bFromT", view.ft); setVal("bToT", view.tt); setVal("bMax", view.max);
@@ -563,56 +738,45 @@ function applyView() {
 
 /* -------------------------------- boot ------------------------------- */
 
-function storedKey() {
-  try { return localStorage.getItem(KEY_STORE) || ""; } catch { return ""; }
-}
+let bootRun = 0;
 
 async function boot() {
-  state.key = new URLSearchParams(location.search).get("key") || storedKey() || DEFAULT_KEY;
-  $("keyInput").value = state.key;
-  show($("keyReset"), state.key !== DEFAULT_KEY);
+  const run = ++bootRun, centre = state.centre;
+  state.key = centre.key;
+  $("keyInput").value = centre.id ? "" : centre.key;
   show($("bootErr"), false);
-  $("trackName").textContent = "Načítám";
-  $("trackSub").textContent = "…";
   try {
     const conn = await token(true);
-    state.resources = await api(conn, "besttimes/resources", { locale: "cs", rscId: "" });
-    const r = state.resources[0];
-    state.rscId = r.resourceId;
-    $("trackName").textContent = state.key === DEFAULT_KEY ? VENUE : conn.ClientKey;
-    // The resource id meant nothing to anybody standing at the track. The
-    // track's own clock does, and it is also the honest label for every time
-    // on the page, none of which are in the reader's timezone.
-    state.venueLine = r.name;
-    tickClock();
-    renderGroups(r.scoregroups || []);
+    const tracks = await fetchTracks(conn);
+    if (run !== bootRun) return; // another centre was picked meanwhile
+    if (!tracks.length) throw new Error("Tohle centrum teď v časomíře nic nemá.");
+    centre.name ??= conn.ClientKey;
+    knownTracks.set(centre.key, tracks);
+    state.tracks = tracks;
+    useTrack();
     applyView();
+    learnTracks();
   } catch (e) {
+    if (run !== bootRun) return;
     state.rscId = "";
-    $("trackName").textContent = "Nepřipojeno";
-    $("trackSub").textContent = "";
+    centre.name ??= "Nepřipojeno";
     $("bootMsg").textContent = e.message;
     show($("bootErr"), true);
-    // The advice is "paste a key", so open the place where you paste it.
-    show($("keyPanel"), true);
+    // For a link of your own the fix is another link, so open where it goes.
+    if (!centre.id) show($("centrePanel"), true);
     applyView();
   }
 }
 
-function tickClock() {
-  if (!state.venueLine) return;
-  $("trackSub").textContent = state.venueLine + " · " + hhmm(nowWall());
-}
-setInterval(tickClock, 20000);
-
 function renderGroups(gs) {
   const el = $("groups");
-  if (gs.length < 2) { el.innerHTML = ""; return show(el, false); }
+  if (gs.length < 2) { el.innerHTML = ""; return show($("groupsRow"), false); }
   el.innerHTML = `<button class="chip" data-scg="" data-on="1">Vše</button>` +
     gs.map((g) => `<button class="chip" data-scg="${esc(g.id)}" data-on="0">${esc(g.name)}</button>`).join("");
   el.onclick = (e) => {
     const b = e.target.closest("[data-scg]"); if (!b) return;
     view.scg = b.dataset.scg;
+    findRangeAgain();
     commit(false);
   };
 }
@@ -625,12 +789,35 @@ const PRESETS = [
   ["Měsíc", startOfMonth], ["Rok", startOfYear], ["Vše", () => "2000-01-01"],
 ];
 
+/* Until you pick a range yourself, the board finds one: today, or when nobody
+ * has driven yet, the first of these with anything in it. A quiet morning or a
+ * centre that has stopped sending heats then opens on times, not on nothing. */
+const WIDENING = ["Dnes", "7 dní", "30 dní", "Rok", "Vše"].map((l) => PRESETS.findIndex(([x]) => x === l));
+let rangeFound = false;
+
+function findRangeAgain() {
+  if (rangeFound) Object.assign(view, { preset: AUTO, from: today(), to: today() });
+  rangeFound = false;
+}
+
+async function firstWithRows(sig) {
+  const { to } = apiRange();
+  let found;
+  for (const preset of WIDENING) {
+    const from = PRESETS[preset][1]();
+    found = { preset, from, rows: await query({ from: from + "T00:00:00", to, max: view.max }) };
+    if (found.rows.length || bestSig() !== sig) break;
+  }
+  return found;
+}
+
 $("presets").innerHTML = PRESETS.map(([l], i) =>
   `<button class="chip" data-p="${i}" data-on="${i === 0 ? 1 : 0}">${esc(l)}</button>`).join("");
 
 $("presets").onclick = (e) => {
   const b = e.target.closest("[data-p]"); if (!b) return;
   view.preset = +b.dataset.p;
+  rangeFound = false;
   view.clock = 0;
   view.from = PRESETS[view.preset][1]();
   view.to = shiftDays(0);
@@ -639,7 +826,7 @@ $("presets").onclick = (e) => {
 
 let bestRows = [], bestLoaded = null, bestAt = 0;
 
-const bestSig = () => JSON.stringify([view.from, view.to, view.clock, view.ft, view.tt, view.max, view.scg]);
+const bestSig = () => JSON.stringify([state.rscId, view.preset, view.from, view.to, view.clock, view.ft, view.tt, view.max, view.scg]);
 
 /* Our own time field rather than the browser's.
  *
@@ -708,11 +895,16 @@ async function loadBest(quiet) {
   bestLoaded = sig;
   if (!quiet) $("bList").innerHTML = '<div class="empty">Načítám…</div>';
   try {
-    const rows = await query({ from: r.from, to: r.to, max: view.max });
+    const found = view.preset === AUTO ? await firstWithRows(sig)
+      : { rows: await query({ from: r.from, to: r.to, max: view.max }) };
     if (bestSig() !== sig) return; // the view moved on while this was in flight
-    bestRows = rows;
+    bestRows = found.rows;
     bestAt = Date.now();
-    paintBest();
+    if (view.preset !== AUTO) return paintBest();
+    view.preset = found.preset; view.from = found.from;
+    rangeFound = true;
+    bestLoaded = bestSig();
+    commit(false);
   } catch (e) {
     if (bestSig() !== sig) return;
     bestLoaded = null;
@@ -794,6 +986,7 @@ if ("IntersectionObserver" in window) {
 const HEAT_ZOOM = 6;
 
 let heatLoaded = null, heatRows = [];
+const heatSig = () => [state.rscId, view.heat, view.scg].join("|");
 
 function openHeat(at, who) {
   if (!wall(at)) return;
@@ -811,16 +1004,17 @@ async function loadHeat() {
   const a = addMin(t, -HEAT_ZOOM), b = addMin(t, HEAT_ZOOM);
   $("hTitle").textContent = "Jízda " + hhmm(t);
   $("hSub").textContent = czDay(view.heat) + " · okno " + hhmm(a) + "–" + hhmm(b);
-  const sig = view.heat + "|" + view.scg;
+  const sig = heatSig();
   if (heatLoaded === sig) return paintHeat();
   show($("hErr"), false);
   $("hList").innerHTML = '<div class="empty">Načítám…</div>';
   try {
     const rows = await query({ from: stamp(a), to: stamp(b), max: 200 });
-    if (view.heat + "|" + view.scg !== sig) return;
+    if (heatSig() !== sig) return;
     heatLoaded = sig; heatRows = rows;
     paintHeat();
   } catch (e) {
+    if (heatSig() !== sig) return;
     $("hList").innerHTML = "";
     $("hErr").textContent = e.message;
     show($("hErr"), true);
@@ -1323,7 +1517,7 @@ $("lList").addEventListener("click", (e) => {
  * feed and having it are separate things: `want` survives a drop, the socket
  * does not, and everything in between is retries. */
 const LIVE = { sock: null, want: false, tries: 0, timer: null, settings: null,
-  last: null, shown: null, msgs: 0, seenAt: 0, watch: null, raw: null };
+  last: null, shown: null, msgs: 0, seenAt: 0, watch: null, raw: null, run: 0 };
 
 const BACKOFF = [1000, 2000, 4000, 8000, 15000];
 // Long enough that a quiet track is not mistaken for a dead socket, short
@@ -1344,6 +1538,7 @@ function liveButton() {
 
 function liveStop() {
   LIVE.want = false;
+  LIVE.run++;   // a connection still being made is no longer wanted either
   clearTimeout(LIVE.timer); LIVE.timer = null;
   clearInterval(LIVE.watch); LIVE.watch = null;
   const s = LIVE.sock; LIVE.sock = null;
@@ -1351,6 +1546,17 @@ function liveStop() {
   dropScreen();
   liveNote("");
   liveButton();
+}
+
+// Stopped and forgotten, for a feed that is about to be another track's.
+function liveReset() {
+  liveStop();
+  Object.assign(LIVE, { settings: null, last: null, shown: null, raw: null, msgs: 0, tries: 0, optedOut: false });
+  state.live = null;
+  ALERT.heat = ""; ALERT.at.clear(); ALERT.seen = new Map();
+  for (const id of ["lHead", "lTableWrap", "lRaw", "lDump"]) show($(id), false);
+  $("lRaw").textContent = "Surová data";
+  $("lList").innerHTML = "";
 }
 
 function liveRetry() {
@@ -1363,11 +1569,13 @@ function liveRetry() {
 
 async function liveConnect() {
   if (!LIVE.want || LIVE.sock) return;
+  const run = LIVE.run;
   try {
     const conn = await token();
-    LIVE.settings ||= await api(conn, "livetiming/settings", { locale: "cs", styleId: "", resourceId: state.rscId });
-    if (!LIVE.want) return;
-    const s = LIVE.settings;
+    const s = LIVE.settings
+      || await api(conn, "livetiming/settings", { locale: "cs", styleId: "", resourceId: state.rscId });
+    if (run !== LIVE.run) return;
+    LIVE.settings = s;
     const ws = new WebSocket(`wss://${s.liveServerHost}:${s.liveServerWssPort}`);
     LIVE.sock = ws;
     liveButton();
@@ -1395,8 +1603,8 @@ async function liveConnect() {
       if (LIVE.want) liveRetry(); else liveButton();
     };
   } catch (e) {
+    if (run !== LIVE.run) return;
     LIVE.settings = null; LIVE.sock = null;
-    if (!LIVE.want) return liveButton();
     liveNote(e.message, true);
     liveRetry();
   }
@@ -1503,32 +1711,20 @@ function parseKey(raw) {
   return { key: s };
 }
 
-$("keyToggle").onclick = () => {
-  const on = $("keyPanel").classList.contains("hide");
-  show($("keyPanel"), on);
+$("centreToggle").onclick = () => {
+  const on = $("centrePanel").classList.contains("hide");
+  show($("centrePanel"), on);
+  paintCentre();
   if (on) show($("groupPanel"), false);
 };
 
 function useKey(raw) {
   const r = parseKey(raw);
   if (r.err) { $("keyErr").textContent = r.err; return show($("keyErr"), true); }
-  show($("keyErr"), false);
-  state.key = r.key;
-  // Otherwise a different track lasts exactly until the page reloads.
-  try {
-    if (r.key === DEFAULT_KEY) localStorage.removeItem(KEY_STORE);
-    else localStorage.setItem(KEY_STORE, r.key);
-  } catch { /* private mode */ }
-  show($("keyPanel"), false);
-  bestRows = []; bestLoaded = null; heatLoaded = null;
-  $("bList").innerHTML = "";
-  liveStop(); LIVE.settings = null; LIVE.last = null; LIVE.shown = null; state.live = null;
-  writeUrl(false);
-  boot();
+  pick(centreForKey(r.key), "");
 }
 
 $("keyApply").onclick = () => useKey($("keyInput").value);
-$("keyReset").onclick = () => { $("keyInput").value = DEFAULT_KEY; useKey(DEFAULT_KEY); };
 $("bootRetry").onclick = () => boot();
 
 $("tabs").onclick = (e) => {
@@ -1600,6 +1796,7 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
 
 /* ------------------------------- wiring ------------------------------ */
 
+state.centre = centreFromUrl();   // before importFavs takes its parameter away
 importFavs();
 renderFavPanel();
 readUrl();

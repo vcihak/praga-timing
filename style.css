@@ -19,22 +19,49 @@ html,body{margin:0;background:var(--bg);color:var(--text);
    one. */
 html{scrollbar-gutter:stable}
 .wrap{max-width:680px;margin:0 auto;padding-bottom:64px}
-header{display:flex;align-items:baseline;justify-content:space-between;
+header{display:flex;align-items:center;gap:12px;justify-content:space-between;
   padding:20px 16px 12px;border-bottom:1px solid var(--line)}
 h1{font-size:19px;font-weight:500;margin:0;letter-spacing:-.01em}
-.sub{font-size:12px;color:var(--faint)}
 button{font:inherit;cursor:pointer}
 .ghost{background:none;border:1px solid var(--line);color:var(--dim);
   border-radius:999px;padding:5px 12px;font-size:12px}
-a.ghost{text-decoration:none;display:inline-block}
+a.ghost{text-decoration:none}
+a.ghost:not(.hide){display:inline-block}
 nav{display:flex;border-bottom:1px solid var(--line)}
 nav button{flex:1;background:none;border:none;border-bottom:2px solid transparent;
   color:var(--dim);padding:13px 0;font-size:14px}
 nav button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent)}
+/* The title is the switch between centres and tracks. */
+h1 button{background:none;border:none;padding:0;color:inherit;text-align:left;font-weight:inherit;
+  letter-spacing:inherit;display:flex;align-items:center;gap:0 8px}
+h1 .part{color:var(--dim)}
+h1 .part:empty{display:none}
+.chev{flex:none;width:22px;height:22px;border:1px solid var(--line);
+  border-radius:50%;background:var(--raised);fill:none;stroke:var(--text);stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round}
+h1 button:hover .chev{border-color:var(--dim)}
+h1 button[aria-expanded="true"] .chev{transform:rotate(180deg)}
+/* A phone has room for the centre on the first line and its track under it. */
+@media (max-width:560px){
+  h1{font-size:17px}
+  h1 button{display:grid;grid-template-columns:auto auto;justify-content:start}
+  h1 .part{grid-row:2;grid-column:1 / -1;font-size:14px}
+  #groupToggle .word{display:none}
+}
+.ghost{white-space:nowrap}
+.centrerow{display:block;width:100%;background:none;border:none;
+  border-bottom:1px solid var(--line);color:var(--text);padding:11px 0;text-align:left}
+.centrerow[aria-pressed="true"]{color:var(--accent)}
+.centrename{padding:11px 0 3px}
+.sub-track{padding-left:16px;font-size:14px;color:var(--dim)}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 .scroll{display:flex;gap:8px;overflow-x:auto;padding:12px 16px;
   scrollbar-width:none}
 .scroll::-webkit-scrollbar{display:none}
+/* What a row of chips picks. */
+.picklabel{font-size:12px;color:var(--faint);padding:12px 16px 0}
+.picklabel + .scroll{padding-top:6px}
+.pad .picklabel{padding:0 0 6px}
 .chip{background:var(--raised);border:1px solid var(--line);color:var(--dim);
   border-radius:999px;padding:8px 14px;font-size:12px;white-space:nowrap}
 .chip[data-on="1"]{background:var(--accent);border-color:var(--accent);color:#fff}
